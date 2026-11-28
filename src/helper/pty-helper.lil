@@ -1,0 +1,147 @@
+// The pty helper: a native executable (`--target native`) that owns one pseudo-terminal.
+//
+//   pty-helper <cols> <rows> <utf8 0|1> <cwd> <file> [args...]
+//
+// Node spawns it detached with stdio [pipe, pipe, pipe, pipe]. The process Node spawned
+// becomes the shell (same pid, so child_process reports its exit code and signal); a forked
+// relay moves bytes between stdin/stdout and the pty master and speaks a line protocol on
+// fd 3:
+//   Node -> helper   "R <cols> <rows> <pixelWidth> <pixelHeight>"  resize (TIOCSWINSZ)
+//                    "Q"                                           report the foreground process now
+//   helper -> Node   "P <name>"                                    foreground process changed
+//                    "T <path>"                                    the slave's device path (first)
+//                    "E <errno>"                                   setup failed
+// The C providers it calls are in pty.c.
+
+extern int argCount();
+extern string? arg(int index);
+extern void quit(int status);
+extern int ptyOpen(int cols, int rows, int utf8);
+extern void ptyArg(string value);
+extern void ptyCwd(string value);
+extern string ptyName();
+extern int ptyFork();
+extern void ptyExec();
+extern int ptyStep(int tickMs);
+extern int ptyCtlOp();
+extern int ptyCtlArg(int index);
+extern int ptyResize(int cols, int rows, int pixelWidth, int pixelHeight);
+extern string ptyForeground();
+extern void ptySend(string frame);
+extern void ptyError(string text);
+
+const int EVENT_CONTROL = 1;
+const int EVENT_DONE = 2;
+const int EVENT_TICK = 3;
+const int OP_RESIZE = 82; // 'R'
+const int OP_QUERY = 81; // 'Q'
+
+// A positive decimal argument, or `fallback` when absent or malformed.
+int positiveArg(int index, int fallback) {
+  string? text = arg(index);
+  if (text == null) {
+    return fallback;
+  }
+  string s = text as JsValue as string;
+  if (s.length == 0) {
+    return fallback;
+  }
+  int value = 0;
+  for (int i = 0; i < s.length; i++) {
+    int c = s.charCodeAt(i);
+    if (c < 48 || c > 57) {
+      return fallback;
+    }
+    value = value * 10 + (c - 48);
+    if (value > 65535) {
+      return fallback;
+    }
+  }
+  if (value <= 0) {
+    return fallback;
+  }
+  return value;
+}
+
+void usage() {
+  ptyError("usage: pty-helper <cols> <rows> <utf8> <cwd> <file> [args...]\n");
+  quit(2);
+}
+
+// Relay until the pty closes; reports the foreground process whenever it changes.
+void relay() {
+  string last = "";
+  bool running = true;
+  while (running) {
+    int event = ptyStep(100);
+    if (event == EVENT_DONE) {
+      running = false;
+    } else {
+      bool report = event == EVENT_TICK;
+      bool force = false;
+      if (event == EVENT_CONTROL) {
+        int op = ptyCtlOp();
+        if (op == OP_RESIZE) {
+          int cols = ptyCtlArg(0);
+          int rows = ptyCtlArg(1);
+          if (cols > 0 && rows > 0) {
+            ptyResize(cols, rows, ptyCtlArg(2), ptyCtlArg(3));
+          }
+        } else {
+          if (op == OP_QUERY) {
+            report = true;
+            force = true;
+          }
+        }
+      }
+      if (report) {
+        string name = ptyForeground();
+        if (name.length > 0 && (force || name != last)) {
+          last = name;
+          ptySend(`P ${name}\n`);
+        }
+      }
+    }
+  }
+}
+
+void main() {
+  int count = argCount();
+  if (count < 6) {
+    usage();
+  }
+  int cols = positiveArg(1, 80);
+  int rows = positiveArg(2, 24);
+  int utf8 = positiveArg(3, 0);
+  int opened = ptyOpen(cols, rows, utf8);
+  if (opened < 0) {
+    ptySend(`E ${0 - opened}\n`);
+    ptyError(`pty-helper: openpty failed (errno ${0 - opened})\n`);
+    quit(1);
+  }
+  string? cwd = arg(4);
+  if (cwd != null) {
+    ptyCwd(cwd as JsValue as string);
+  }
+  for (int i = 5; i < count; i++) {
+    string? value = arg(i);
+    if (value != null) {
+      ptyArg(value as JsValue as string);
+    }
+  }
+  int role = ptyFork();
+  if (role < 0) {
+    ptySend(`E ${0 - role}\n`);
+    ptyError(`pty-helper: fork failed (errno ${0 - role})\n`);
+    quit(1);
+  }
+  if (role == 0) {
+    ptyExec();
+  } else {
+    ptySend(`T ${ptyName()}\n`);
+    relay();
+    quit(0);
+  }
+}
+
+main();

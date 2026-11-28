@@ -1,0 +1,36 @@
+# The native pty helper (`npm run build:helper`): src/helper/pty-helper.lil + the C providers
+# in src/helper/pty.c, compiled with `--target native` into prebuilds/<platform>-<arch>/.
+[package]
+name = "node-pty-helper"
+version = "1.2.0-beta.18"
+entry = "src/helper/pty-helper.lil"
+
+[execution]
+jobs = 1
+
+[host]
+native_sources = ["src/helper/pty.c"]
+
+[host.native]
+argCount = "host_lil_arg_count"
+arg = "host_lil_arg"
+quit = "host_lil_exit"
+ptyOpen = "host_pty_open"
+ptyArg = "host_pty_arg"
+ptyCwd = "host_pty_cwd"
+ptyName = "host_pty_name"
+ptyFork = "host_pty_fork"
+ptyExec = "host_pty_exec"
+ptyStep = "host_pty_step"
+ptyCtlOp = "host_pty_ctl_op"
+ptyCtlArg = "host_pty_ctl_arg"
+ptyResize = "host_pty_resize"
+ptyForeground = "host_pty_foreground"
+ptySend = "host_pty_send"
+ptyError = "host_pty_error"
+
+[target.native]
+objective = "size"
+
+[policy]
+version = 3

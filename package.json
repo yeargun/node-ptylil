@@ -1,0 +1,47 @@
+{
+  "name": "@itslil/node-pty",
+  "version": "1.2.0-beta.18",
+  "description": "node-pty's API (forkpty-style pseudoterminals for Node.js and Electron) reimplemented in LilScript, over a small native LilScript helper",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/node-pty.cjs",
+  "module": "./dist/node-pty.js",
+  "types": "./types/node-pty.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/node-pty.d.ts",
+      "import": "./dist/node-pty.js",
+      "require": "./dist/node-pty.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/node-pty.js",
+    "dist/node-pty.cjs",
+    "dist/index.d.ts",
+    "dist/lilscript.manifest.json",
+    "prebuilds/",
+    "types/",
+    "src/",
+    "scripts/build-helper.mjs",
+    "lilscript.toml",
+    "lilscript.dist.toml",
+    "lilscript.helper.toml",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "os": ["darwin", "linux"],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "npm run build:helper && npm run build:js",
+    "build:js": "${LILSCRIPT:-$HOME/lilscript/target/release/lilscript} --config lilscript.dist.toml --target js-module --out-dir dist --emit-types",
+    "build:helper": "node scripts/build-helper.mjs",
+    "test": "node --test --test-concurrency=1 test/"
+  },
+  "devDependencies": {
+    "node-pty": "^1.2.0-beta.18"
+  }
+}

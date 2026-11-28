@@ -1,0 +1,6 @@
+# @itslil/node-pty: node-pty's API in LilScript, over a native LilScript pty helper.
+[package]
+name = "node-pty"
+version = "1.2.0-beta.18"
+abi = 1
+entry = "src/index.lil"

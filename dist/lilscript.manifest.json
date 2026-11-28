@@ -1,0 +1,214 @@
+{
+  "version": 5,
+  "source_sha256": "7725fee91f50a0be6810f54f3c79288916816cad72d979cbf6571c283e275167",
+  "inputs": {
+    "root": 0,
+    "entries": [
+      {
+        "name": "index",
+        "module": 0
+      }
+    ],
+    "modules": [
+      {
+        "path": "/Users/yeargun/node-ptylil/src/index.lil",
+        "bytes": 18341,
+        "sha256": "e8a87f8ba45f8ebbc1c2021d3855ecd1fd7ac5f69a0f2c46811b05c292402cc8",
+        "dependencies": [],
+        "dynamic_dependencies": []
+      }
+    ],
+    "host_modules": [],
+    "host_reserved": []
+  },
+  "outputs": [
+    {
+      "mode": "single",
+      "format": "esm",
+      "entries": [
+        {
+          "name": "index",
+          "file": "node-pty.js",
+          "dynamic": false,
+          "closure": [
+            "node-pty.js"
+          ],
+          "row": 2596,
+          "raw_row": 7111
+        }
+      ],
+      "files": [
+        {
+          "file": "node-pty.js",
+          "role": "entry",
+          "source_map_for": null,
+          "label": [
+            "index"
+          ],
+          "modules": [
+            "index.lil",
+            "module-1",
+            "module-2",
+            "module-3",
+            "module-4",
+            "module-5",
+            "module-6"
+          ],
+          "anchored": true,
+          "imports": [],
+          "dynamic_imports": [],
+          "bytes": 7111,
+          "codec_bytes": 2596,
+          "sha256": "1d46dade4bd4ed25c62c48dfad14340b2c87ee48f12362fa9fffbd38015f6096"
+        }
+      ],
+      "side_effects": [
+        "node-pty.js"
+      ],
+      "codec_total": 2596,
+      "rows_total": 2596,
+      "setters": 0,
+      "output": "primary",
+      "codec": "brotli",
+      "codec_settings": {
+        "brotli": {
+          "quality": 11,
+          "window": 22,
+          "mode": "generic"
+        },
+        "gzip": {
+          "level": 9,
+          "window": 15
+        }
+      },
+      "policy_fingerprint": [
+        205,
+        207,
+        5,
+        90,
+        237,
+        124,
+        138,
+        221,
+        34,
+        237,
+        246,
+        250,
+        152,
+        12,
+        221,
+        30,
+        219,
+        158,
+        223,
+        153,
+        97,
+        216,
+        58,
+        51,
+        4,
+        115,
+        191,
+        170,
+        80,
+        101,
+        78,
+        104
+      ]
+    },
+    {
+      "mode": "single",
+      "format": "cjs",
+      "entries": [
+        {
+          "name": "index",
+          "file": "node-pty.cjs",
+          "dynamic": false,
+          "closure": [
+            "node-pty.cjs"
+          ],
+          "row": 2710,
+          "raw_row": 7635
+        }
+      ],
+      "files": [
+        {
+          "file": "node-pty.cjs",
+          "role": "entry",
+          "source_map_for": null,
+          "label": [
+            "index"
+          ],
+          "modules": [
+            "index.lil",
+            "module-1",
+            "module-2",
+            "module-3",
+            "module-4",
+            "module-5",
+            "module-6"
+          ],
+          "anchored": true,
+          "imports": [],
+          "dynamic_imports": [],
+          "bytes": 7635,
+          "codec_bytes": 2710,
+          "sha256": "d9c8ba172715cd03f9ba89e7c1589ca6c9fd1c4165d864cc8865c7eb58eab16b"
+        }
+      ],
+      "side_effects": [
+        "node-pty.cjs"
+      ],
+      "codec_total": 2710,
+      "rows_total": 2710,
+      "setters": 0,
+      "output": "cjs",
+      "codec": "brotli",
+      "codec_settings": {
+        "brotli": {
+          "quality": 11,
+          "window": 22,
+          "mode": "generic"
+        },
+        "gzip": {
+          "level": 9,
+          "window": 15
+        }
+      },
+      "policy_fingerprint": [
+        115,
+        189,
+        179,
+        133,
+        203,
+        64,
+        84,
+        198,
+        203,
+        187,
+        170,
+        135,
+        141,
+        249,
+        114,
+        218,
+        1,
+        76,
+        163,
+        214,
+        150,
+        158,
+        84,
+        54,
+        84,
+        134,
+        165,
+        14,
+        26,
+        107,
+        194,
+        233
+      ]
+    }
+  ]
+}

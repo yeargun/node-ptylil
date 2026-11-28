@@ -1,0 +1,575 @@
+// @itslil/node-pty: node-pty's API (typings/node-pty.d.ts of node-pty 1.2.0-beta) over the
+// LilScript pty helper (src/helper/pty-helper.lil). No Node addon: the helper is a native
+// executable spawned with child_process, so the same build works in Node and in Electron's
+// main process without rebuilding against Electron's headers.
+//
+// The process child_process spawns *is* the terminal's process (the helper execs the shell
+// in place after forking a relay), so `pid`, `kill` and the exit status are the real
+// process's. Bytes move over the child's stdin/stdout; fd 3 carries resize and
+// foreground-process lines (see the helper's header).
+
+import extern {spawn as spawnChild} from "node:child_process";
+import extern {accessSync, existsSync, constants as fsConstants} from "node:fs";
+import extern {constants as osConstants} from "node:os";
+import extern {fileURLToPath} from "node:url";
+import extern {createRequire} from "node:module";
+import extern {dirname, join} from "node:path";
+
+extern JsValue spawnChild;
+extern JsValue accessSync;
+extern JsValue existsSync;
+extern JsValue fsConstants;
+extern JsValue osConstants;
+extern JsValue fileURLToPath;
+extern JsValue createRequire;
+extern JsValue dirname;
+extern JsValue join;
+extern JsValue process;
+extern JsValue Error;
+extern JsValue Object;
+extern JsValue Buffer;
+extern JsValue setTimeout;
+extern JsValue clearTimeout;
+extern JsValue Math;
+extern JsValue String;
+extern JsValue RegExp;
+extern float Infinity;
+
+const string DEFAULT_FILE = "sh";
+const string DEFAULT_NAME = "xterm";
+const int DEFAULT_COLS = 80;
+const int DEFAULT_ROWS = 24;
+const string FLOW_CONTROL_PAUSE = "\u0013"; // XOFF
+const string FLOW_CONTROL_RESUME = "\u0011"; // XON
+const int DESTROY_SOCKET_TIMEOUT_MS = 200;
+const string HELPER_NAME = "pty-helper";
+
+// ---- events (node-pty's IEvent / IDisposable) ----
+
+export class Disposable {
+  func()->void fn;
+  bool disposed = false;
+  init(func()->void fn) {
+    this.fn = fn;
+  }
+  void dispose() {
+    if (!this.disposed) {
+      this.disposed = true;
+      this.fn();
+    }
+  }
+}
+
+class Listener {
+  JsValue fn;
+  bool live = true;
+  init(JsValue fn) {
+    this.fn = fn;
+  }
+}
+
+// node-pty's EventEmitter2: `event(listener)` returns a disposable; `fire` calls a snapshot.
+class EventEmitter2 {
+  Listener[] listeners = [];
+  Disposable add(JsValue fn) {
+    Listener l = new Listener(fn);
+    this.listeners.push(l);
+    return new Disposable(() => {
+      l.live = false;
+      int i = this.listeners.indexOf(l);
+      if (i >= 0) {
+        this.listeners.splice(i, 1);
+      }
+    });
+  }
+  void fire(JsValue value) {
+    Listener[] snapshot = this.listeners.slice(0);
+    for (Listener l of snapshot) {
+      if (l.live) {
+        JS.call(l.fn, JS.undefined(), value);
+      }
+    }
+  }
+}
+
+// ---- helpers over host values ----
+
+bool present(JsValue v) {
+  return !JS.isNullish(v);
+}
+
+void checkType(string name, JsValue value, string type) {
+  // node-pty checks truthy values only (`opt.cols ? opt.cols : undefined`).
+  if (!value.truthy()) {
+    return;
+  }
+  string actual = JS.typeOf(value);
+  if (actual != type) {
+    throw JS.construct(Error, `${name} must be a ${type} (not a ${actual})`);
+  }
+}
+
+int intOr(JsValue v, int fallback) {
+  if (v.truthy() && JS.typeOf(v) == "number") {
+    return JS.invoke(Math, "trunc", v) as JsValue as int;
+  }
+  return fallback;
+}
+
+string platformDir() {
+  string platform = JS.get(process, "platform") as JsValue as string;
+  string arch = JS.get(process, "arch") as JsValue as string;
+  return `${platform}-${arch}`;
+}
+
+string? helperIn(string dir) {
+  JsValue candidate = JS.call(join, JS.undefined(), dir, "prebuilds", platformDir(), HELPER_NAME);
+  string path = candidate as string;
+  // Electron: executables cannot run from inside an asar archive.
+  path = JS.invoke(path, "replace", "app.asar/", "app.asar.unpacked/") as JsValue as string;
+  path = JS.invoke(path, "replace", "node_modules.asar/", "node_modules.asar.unpacked/") as JsValue as string;
+  if (JS.call(existsSync, JS.undefined(), path).truthy()) {
+    return path;
+  }
+  return null;
+}
+
+// The directory of this module's file (dist/), read from a stack frame: works for the ESM
+// and the CommonJS build alike, which share this source.
+string? moduleDir() {
+  JsValue stack = JS.get(JS.construct(Error), "stack");
+  if (JS.typeOf(stack) != "string") {
+    return null;
+  }
+  JsValue frame = JS.invoke(stack, "match", JS.construct(RegExp, "(file:\\/\\/[^\\s()]+|\\/[^\\s()]+)\\.(?:c|m)?js:\\d+:\\d+"));
+  if (JS.isNullish(frame)) {
+    return null;
+  }
+  string file = JS.get(frame, "1") as JsValue as string;
+  string full = `${file}.js`;
+  if (JS.invoke(file, "startsWith", "file://").truthy()) {
+    full = JS.call(fileURLToPath, JS.undefined(), `${file}.js`) as JsValue as string;
+  }
+  return JS.call(dirname, JS.undefined(), full) as JsValue as string;
+}
+
+string resolveHelper() {
+  JsValue env = JS.get(process, "env");
+  JsValue override = JS.get(env, "NODE_PTY_LIL_HELPER");
+  if (override.truthy()) {
+    return override as string;
+  }
+  string? here = moduleDir();
+  if (here != null) {
+    string dir = here as JsValue as string;
+    string? found = helperIn(JS.call(join, JS.undefined(), dir, "..") as JsValue as string);
+    if (found != null) {
+      return found as JsValue as string;
+    }
+    string? beside = helperIn(dir);
+    if (beside != null) {
+      return beside as JsValue as string;
+    }
+  }
+  // Last resort: resolve the installed package from the working directory.
+  try {
+    JsValue req = JS.call(createRequire, JS.undefined(), `${JS.invoke(process, "cwd") as JsValue as string}/`);
+    JsValue pkg = JS.invoke(req, "resolve", "@itslil/node-pty/package.json");
+    string? viaPackage = helperIn(JS.call(dirname, JS.undefined(), pkg) as JsValue as string);
+    if (viaPackage != null) {
+      return viaPackage as JsValue as string;
+    }
+  } catch (JsValue e) {
+  }
+  throw JS.construct(Error, `@itslil/node-pty: no pty helper for ${platformDir()} (run \`npm run build:helper\` or set NODE_PTY_LIL_HELPER)`);
+}
+
+int signalNumber(JsValue signal) {
+  if (JS.typeOf(signal) == "number") {
+    return signal as int;
+  }
+  if (JS.typeOf(signal) != "string") {
+    return 0;
+  }
+  JsValue n = JS.get(JS.get(osConstants, "signals"), signal as string);
+  if (JS.typeOf(n) == "number") {
+    return n as int;
+  }
+  return 0;
+}
+
+// ---- the terminal ----
+
+export class UnixTerminal {
+  int pid = 0;
+  int cols = DEFAULT_COLS;
+  int rows = DEFAULT_ROWS;
+  string process = "";
+  string ptsName = "";
+  bool handleFlowControl = false;
+  JsValue onData;
+  JsValue onExit;
+
+  string _file = DEFAULT_FILE;
+  string _flowControlPause = FLOW_CONTROL_PAUSE;
+  string _flowControlResume = FLOW_CONTROL_RESUME;
+  JsValue _encoding;
+  JsValue _child;
+  JsValue _control;
+  EventEmitter2 _onData = new EventEmitter2();
+  EventEmitter2 _onExit = new EventEmitter2();
+  string _controlText = "";
+  bool _closed = false;
+  bool _exited = false;
+  bool _outputEnded = false;
+  bool _emittedExit = false;
+  int _exitCode = 0;
+  int _exitSignal = 0;
+  JsValue _timer;
+
+  init(JsValue file, JsValue args, JsValue opt) {
+    this._encoding = "utf8";
+    this._child = JS.undefined();
+    this._control = JS.undefined();
+    this._timer = JS.undefined();
+    EventEmitter2 dataEvents = this._onData;
+    EventEmitter2 exitEvents = this._onExit;
+    this.onData = JS.box((JsValue listener) => dataEvents.add(listener));
+    this.onExit = JS.box((JsValue listener) => exitEvents.add(listener));
+
+    if (JS.typeOf(args) == "string") {
+      throw JS.construct(Error, "args as a string is not supported on unix.");
+    }
+    JsValue argv = args;
+    if (!argv.truthy()) {
+      argv = JS.array();
+    }
+    if (file.truthy()) {
+      this._file = JS.invoke(String, "call", JS.undefined(), file) as JsValue as string;
+    }
+    JsValue options = opt;
+    if (!options.truthy()) {
+      options = JS.object();
+    }
+    this.handleFlowControl = JS.get(options, "handleFlowControl").truthy();
+    JsValue pause = JS.get(options, "flowControlPause");
+    if (pause.truthy()) {
+      this._flowControlPause = pause as string;
+    }
+    JsValue resumeText = JS.get(options, "flowControlResume");
+    if (resumeText.truthy()) {
+      this._flowControlResume = resumeText as string;
+    }
+    checkType("name", JS.get(options, "name"), "string");
+    checkType("cols", JS.get(options, "cols"), "number");
+    checkType("rows", JS.get(options, "rows"), "number");
+    checkType("cwd", JS.get(options, "cwd"), "string");
+    checkType("env", JS.get(options, "env"), "object");
+    checkType("uid", JS.get(options, "uid"), "number");
+    checkType("gid", JS.get(options, "gid"), "number");
+    checkType("encoding", JS.get(options, "encoding"), "string");
+
+    this.cols = intOr(JS.get(options, "cols"), DEFAULT_COLS);
+    this.rows = intOr(JS.get(options, "rows"), DEFAULT_ROWS);
+
+    JsValue processEnv = JS.get(process, "env");
+    JsValue sourceEnv = JS.get(options, "env");
+    if (!sourceEnv.truthy()) {
+      sourceEnv = processEnv;
+    }
+    JsValue env = JS.invoke(Object, "assign", JS.object(), sourceEnv);
+    if (JS.strictEqual(sourceEnv, processEnv)) {
+      for (string key of ["TMUX", "TMUX_PANE", "STY", "WINDOW", "WINDOWID", "TERMCAP", "COLUMNS", "LINES"]) {
+        JS.delete(env, key);
+      }
+    }
+    JsValue cwdOption = JS.get(options, "cwd");
+    string cwd = "";
+    if (cwdOption.truthy()) {
+      cwd = cwdOption as string;
+    } else {
+      cwd = JS.invoke(process, "cwd") as JsValue as string;
+    }
+    JS.set(env, "PWD", cwd);
+    JsValue nameOption = JS.get(options, "name");
+    JsValue name = nameOption;
+    if (!name.truthy()) {
+      name = JS.get(env, "TERM");
+    }
+    if (!name.truthy()) {
+      name = DEFAULT_NAME;
+    }
+    JS.set(env, "TERM", name);
+
+    JsValue encodingOption = JS.get(options, "encoding");
+    if (!JS.isUndefined(encodingOption)) {
+      this._encoding = encodingOption;
+    }
+    bool utf8 = JS.strictEqual(this._encoding, "utf8") || JS.strictEqual(this._encoding, "utf-8");
+
+    string helper = resolveHelper();
+    try {
+      JS.call(accessSync, JS.undefined(), helper, JS.get(fsConstants, "X_OK"));
+    } catch (JsValue e) {
+      throw JS.construct(Error, `@itslil/node-pty: the pty helper is not executable: ${helper}`);
+    }
+
+    JsValue helperArgs = JS.array(`${this.cols}`, `${this.rows}`, if (utf8) { "1" } else { "0" }, cwd, this._file);
+    int count = JS.get(argv, "length") as JsValue as int;
+    for (int i = 0; i < count; i++) {
+      JS.push(helperArgs, JS.invoke(String, "call", JS.undefined(), JS.get(argv, `${i}`)));
+    }
+    JsValue spawnOptions = JS.object();
+    JS.set(spawnOptions, "env", env);
+    JS.set(spawnOptions, "detached", true);
+    JS.set(spawnOptions, "stdio", JS.array("pipe", "pipe", "pipe", "pipe"));
+    JS.set(spawnOptions, "windowsHide", true);
+    JsValue uid = JS.get(options, "uid");
+    if (JS.typeOf(uid) == "number" && (uid as int) >= 0) {
+      JS.set(spawnOptions, "uid", uid);
+    }
+    JsValue gid = JS.get(options, "gid");
+    if (JS.typeOf(gid) == "number" && (gid as int) >= 0) {
+      JS.set(spawnOptions, "gid", gid);
+    }
+
+    JsValue child = JS.call(spawnChild, JS.undefined(), helper, helperArgs, spawnOptions);
+    this._child = child;
+    this.pid = JS.or(JS.get(child, "pid"), 0) as JsValue as int;
+    this.process = this._file;
+
+    JsValue stdout = JS.get(child, "stdout");
+    JsValue stdin = JS.get(child, "stdin");
+    JsValue stderr = JS.get(child, "stderr");
+    JsValue control = JS.get(JS.get(child, "stdio"), "3");
+    this._control = control;
+    if (present(this._encoding)) {
+      JS.invoke(stdout, "setEncoding", this._encoding);
+    }
+    JS.invoke(control, "setEncoding", "utf8");
+    JS.invoke(stderr, "setEncoding", "utf8");
+
+    JS.invoke(stdout, "on", "data", JS.box((JsValue chunk) => {
+      this._onData.fire(chunk);
+    }));
+    JS.invoke(stdout, "on", "end", JS.box(() => {
+      this._outputEnded = true;
+      this._maybeExit();
+    }));
+    JS.invoke(stdout, "on", "close", JS.box(() => {
+      this._outputEnded = true;
+      this._maybeExit();
+    }));
+    JS.invoke(stdout, "on", "error", JS.box((JsValue e) => {}));
+    JS.invoke(stdin, "on", "error", JS.box((JsValue e) => {}));
+    JS.invoke(control, "on", "error", JS.box((JsValue e) => {}));
+    JS.invoke(stderr, "on", "data", JS.box((JsValue text) => {}));
+    JS.invoke(control, "on", "data", JS.box((JsValue text) => {
+      this._onControl(text as string);
+    }));
+    JS.invoke(child, "on", "error", JS.box((JsValue e) => {
+      this._exited = true;
+      this._exitCode = 1;
+      this._outputEnded = true;
+      this._maybeExit();
+    }));
+    JS.invoke(child, "on", "exit", JS.box((JsValue code, JsValue signal) => {
+      this._exited = true;
+      if (JS.typeOf(code) == "number") {
+        this._exitCode = code as int;
+      }
+      this._exitSignal = signalNumber(signal);
+      if (!this._outputEnded) {
+        // As node-pty: give the output up to 200 ms to drain, then close it.
+        this._timer = JS.call(setTimeout, JS.undefined(), JS.box(() => {
+          this._outputEnded = true;
+          this._destroyStreams();
+          this._maybeExit();
+        }), DESTROY_SOCKET_TIMEOUT_MS);
+      }
+      this._maybeExit();
+    }));
+  }
+
+  void _onControl(string text) {
+    this._controlText = this._controlText + text;
+    int nl = this._controlText.indexOf("\n");
+    while (nl >= 0) {
+      string line = this._controlText.slice(0, nl);
+      this._controlText = this._controlText.slice(nl + 1);
+      if (line.startsWith("P ")) {
+        string name = line.slice(2);
+        if (name == HELPER_NAME || name == "kernel_task") {
+          this.process = this._file;
+        } else {
+          this.process = name;
+        }
+      } else {
+        if (line.startsWith("T ")) {
+          this.ptsName = line.slice(2);
+        }
+      }
+      nl = this._controlText.indexOf("\n");
+    }
+  }
+
+  void _destroyStreams() {
+    JsValue child = this._child;
+    if (JS.isNullish(child)) {
+      return;
+    }
+    for (string stream of ["stdin", "stdout", "stderr"]) {
+      JsValue s = JS.get(child, stream);
+      if (present(s)) {
+        JS.invoke(s, "destroy");
+      }
+    }
+    if (present(this._control)) {
+      JS.invoke(this._control, "destroy");
+    }
+  }
+
+  void _maybeExit() {
+    if (this._emittedExit || !this._exited || !this._outputEnded) {
+      return;
+    }
+    this._emittedExit = true;
+    this._closed = true;
+    if (present(this._timer)) {
+      JS.call(clearTimeout, JS.undefined(), this._timer);
+    }
+    this._destroyStreams();
+    JsValue event = JS.object();
+    JS.set(event, "exitCode", this._exitCode);
+    JS.set(event, "signal", this._exitSignal);
+    this._onExit.fire(event);
+  }
+
+  void write(JsValue data) {
+    if (this.handleFlowControl) {
+      if (JS.strictEqual(data, this._flowControlPause)) {
+        this.pause();
+        return;
+      }
+      if (JS.strictEqual(data, this._flowControlResume)) {
+        this.resume();
+        return;
+      }
+    }
+    if (this._closed) {
+      return;
+    }
+    JsValue stdin = JS.get(this._child, "stdin");
+    if (JS.isNullish(stdin) || JS.get(stdin, "destroyed").truthy()) {
+      return;
+    }
+    if (JS.typeOf(data) == "string") {
+      if (present(this._encoding) && JS.typeOf(this._encoding) == "string") {
+        JS.invoke(stdin, "write", JS.invoke(Buffer, "from", data, this._encoding));
+      } else {
+        JS.invoke(stdin, "write", data);
+      }
+    } else {
+      JS.invoke(stdin, "write", JS.invoke(Buffer, "from", data));
+    }
+  }
+
+  void resize(JsValue columns, JsValue rows, JsValue pixelSize = JS.undefined()) {
+    float c = JS.number(columns);
+    float r = JS.number(rows);
+    if (!(c > 0.0) || !(r > 0.0) || c == Infinity || r == Infinity) {
+      throw JS.construct(Error, "resizing must be done using positive cols and rows");
+    }
+    int ci = JS.invoke(Math, "trunc", c) as JsValue as int;
+    int ri = JS.invoke(Math, "trunc", r) as JsValue as int;
+    int pw = 0;
+    int ph = 0;
+    if (present(pixelSize)) {
+      pw = intOr(JS.get(pixelSize, "width"), 0);
+      ph = intOr(JS.get(pixelSize, "height"), 0);
+    }
+    if (!this._closed && present(this._control) && !JS.get(this._control, "destroyed").truthy()) {
+      JS.invoke(this._control, "write", `R ${ci} ${ri} ${pw} ${ph}\n`);
+    }
+    this.cols = ci;
+    this.rows = ri;
+  }
+
+  void clear() {
+  }
+
+  bool setParentWindow(JsValue handle) {
+    return false;
+  }
+
+  void kill(JsValue signal = JS.undefined()) {
+    JsValue sig = signal;
+    if (!sig.truthy()) {
+      sig = "SIGHUP";
+    }
+    try {
+      JS.invoke(process, "kill", this.pid, sig);
+    } catch (JsValue e) {
+    }
+  }
+
+  void pause() {
+    JsValue stdout = JS.get(this._child, "stdout");
+    if (present(stdout)) {
+      JS.invoke(stdout, "pause");
+    }
+  }
+
+  void resume() {
+    JsValue stdout = JS.get(this._child, "stdout");
+    if (present(stdout)) {
+      JS.invoke(stdout, "resume");
+    }
+  }
+
+  void destroy() {
+    this._closed = true;
+    this.kill("SIGHUP");
+    this._destroyStreams();
+  }
+
+  // node-pty's deprecated EventEmitter surface: on('data' | 'exit', listener).
+  void on(string eventName, JsValue listener) {
+    if (eventName == "data") {
+      this._onData.add(listener);
+    } else {
+      if (eventName == "exit") {
+        this._onExit.add(JS.box((JsValue e) => {
+          JS.call(listener, JS.undefined(), JS.get(e, "exitCode"), JS.get(e, "signal"));
+        }));
+      }
+    }
+  }
+
+  void addListener(string eventName, JsValue listener) {
+    this.on(eventName, listener);
+  }
+}
+
+export constructor UnixTerminal;
+// Without this the compiler lowers Disposable to a plain `{fn, disposed}` object when it
+// flows to JS, dropping `dispose()`.
+export constructor Disposable;
+
+export UnixTerminal spawn(JsValue file, JsValue args, JsValue options) {
+  return new UnixTerminal(file, args, options);
+}
+
+export UnixTerminal fork(JsValue file, JsValue args, JsValue options) {
+  return new UnixTerminal(file, args, options);
+}
+
+export UnixTerminal createTerminal(JsValue file, JsValue args, JsValue options) {
+  return new UnixTerminal(file, args, options);
+}
+
+export JsValue open(JsValue options) {
+  throw JS.construct(Error, "@itslil/node-pty: open() (a pty without a process) is not supported");
+}
+
+export JsValue native = null;
